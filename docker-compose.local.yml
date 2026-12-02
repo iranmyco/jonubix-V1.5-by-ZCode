@@ -1,0 +1,150 @@
+# JONUBIX — EASY LOCAL INSTALLATION (Mode A).
+# Full stack: PostgreSQL + Redis + web + background worker + migrations.
+#
+#   scripts/install-local.sh    (or install-local.ps1 on Windows)
+#
+# Safe defaults: generated secrets, offline (manual) payments, no real
+# integrations. Rerunnable: `docker compose -f docker-compose.local.yml up -d`
+# never deletes data volumes.
+
+name: jonubix-local
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jonubix
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}
+      POSTGRES_DB: jonubix
+    volumes:
+      - jonubix_local_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jonubix -d jonubix"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    # NOT exposed to the network on purpose — access via the app only.
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build:
+      context: .
+      target: worker
+    restart: "no"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jonubix:${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}@db:5432/jonubix
+      REDIS_URL: redis://redis:6379
+    command: ["bunx", "prisma", "migrate", "deploy"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  bootstrap:
+    build:
+      context: .
+      target: worker
+    restart: "no"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jonubix:${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}@db:5432/jonubix
+      REDIS_URL: redis://redis:6379
+      DEMO_MODE: "false"
+      NEXT_PUBLIC_DEMO_MODE: "false"
+      WHOLESALE_ENABLED: "false"
+      REQUIRE_ADMIN_BOOTSTRAP: "true"
+    command: ["bun", "run", "prisma/seed.ts"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jonubix:${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}@db:5432/jonubix
+      REDIS_URL: redis://redis:6379
+      PORT: 3000
+      DEMO_MODE: "false"
+      NEXT_PUBLIC_DEMO_MODE: "false"
+      WHOLESALE_ENABLED: "false"
+    volumes:
+      - jonubix_local_uploads:/app/public/uploads
+    ports:
+      - "${LOCAL_WEB_PORT:-3000}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      target: worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jonubix:${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}@db:5432/jonubix
+      REDIS_URL: redis://redis:6379
+      WORKER_ROLE: both
+      DEMO_MODE: "false"
+      WHOLESALE_ENABLED: "false"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # Optional media backup helper. Run via scripts/backup.sh; it archives the
+  # persistent local uploads volume without exposing it to the host network.
+  backup-media:
+    image: alpine:3.20
+    profiles: ["backup"]
+    restart: "no"
+    environment:
+      BACKUP_NAME: ${BACKUP_NAME:-jonubix-uploads}
+    volumes:
+      - jonubix_local_uploads:/data:ro
+      - ./backups:/backup
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["tar -czf /backup/$${BACKUP_NAME}.tar.gz -C /data ."]
+
+  # OPTIONAL demo seed — run explicitly:
+  #   docker compose -f docker-compose.local.yml --profile demo up seed-demo
+  seed-demo:
+    build:
+      context: .
+      target: worker
+    restart: "no"
+    profiles: ["demo"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://jonubix:${LOCAL_DB_PASSWORD:?Run the installer to generate LOCAL_DB_PASSWORD}@db:5432/jonubix
+      DEMO_MODE: "true"
+    command: ["bun", "run", "prisma/seed.ts"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  jonubix_local_pgdata:
+  jonubix_local_uploads:

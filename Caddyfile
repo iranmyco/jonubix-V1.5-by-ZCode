@@ -1,0 +1,13 @@
+# JONUBIX — reverse proxy (dev / single-host).
+# SECURITY: no dynamic port forwarding here. The old XTransformPort handler
+# (reverse_proxy localhost:{query.XTransformPort}) was an open proxy into
+# every local service (PostgreSQL, Redis, Mailpit) and was removed in v1.4.2.
+# For production use deploy/Caddyfile.production.example (domain + HTTPS).
+:81 {
+        reverse_proxy localhost:3000 {
+                header_up Host {host}
+                header_up X-Forwarded-For {remote_host}
+                header_up X-Forwarded-Proto {scheme}
+                header_up X-Real-IP {remote_host}
+        }
+}

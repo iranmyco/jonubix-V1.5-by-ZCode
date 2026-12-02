@@ -1,0 +1,53 @@
+# JONUBIX — Docker Compose (development).
+# Database only; the app runs on the host (`bun run dev`).
+# Usage: docker compose up -d
+#
+# SECURITY (v1.4.2): ports are bound to 127.0.0.1 only — the database and
+# Redis are never reachable from the network. Change POSTGRES_PASSWORD via
+# .env (DB_PASSWORD) for anything beyond throwaway local dev.
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: jonubix-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jonubix
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-jonubix_dev} # local dev only — set DB_PASSWORD for shared machines
+      POSTGRES_DB: jonubix
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - jonubix_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jonubix -d jonubix"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # optional — enable distributed rate limiting + email testing:
+  redis:
+    image: redis:7-alpine
+    container_name: jonubix-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    profiles: ["full"]
+
+  # local SMTP test inbox (http://localhost:8025) — never sends real email
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: jonubix-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+    profiles: ["full"]
+
+volumes:
+  jonubix_pgdata:

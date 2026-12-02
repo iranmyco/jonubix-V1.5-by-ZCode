@@ -1,0 +1,16 @@
+# JONUBIX — Caddy config for docker-compose.prod.yml
+# {$SITE_ADDRESS} = ":80" (IP testing) or your domain (automatic HTTPS).
+
+{$SITE_ADDRESS} {
+        encode gzip zstd
+
+        header {
+                # sane security defaults
+                X-Content-Type-Options nosniff
+                X-Frame-Options DENY
+                Referrer-Policy strict-origin-when-cross-origin
+                -Server
+        }
+
+        reverse_proxy app:3000
+}

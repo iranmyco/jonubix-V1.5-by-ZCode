@@ -1,0 +1,143 @@
+# JONUBIX — Docker Compose (production profile A: Docker VPS).
+#
+# Full stack: web + worker/scheduler + migrate job + PostgreSQL + Redis.
+# PostgreSQL/Redis can be replaced by MANAGED external services — remove the
+# db/redis services and point DATABASE_URL / REDIS_URL at the provider.
+#
+# Setup:
+#   cp .env.production.example .env   (fill real values — never commit)
+#   docker compose -f docker-compose.production.yml up -d --build
+#
+# Data safety:
+#   - Postgres data lives in a named volume (or your managed DB)
+#   - single-VPS launch uses the persistent jonubix_uploads volume
+#   - S3-compatible storage is recommended for multi-instance deployments
+
+services:
+  migrate:
+    build:
+      context: .
+      target: worker
+    container_name: jonubix-migrate
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+    command: ["bunx", "prisma", "migrate", "deploy"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  bootstrap:
+    profiles: ["bootstrap"]
+    build:
+      context: .
+      target: worker
+    container_name: jonubix-bootstrap
+    restart: "no"
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      DEMO_MODE: "false"
+      NEXT_PUBLIC_DEMO_MODE: "false"
+      WHOLESALE_ENABLED: "false"
+      REQUIRE_ADMIN_BOOTSTRAP: "true"
+    command: ["bun", "run", "prisma/seed.ts"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      target: app
+    container_name: jonubix-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # container-internal address of the database service
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - jonubix_uploads:/app/public/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker:
+    build:
+      context: .
+      target: worker
+    container_name: jonubix-worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      WORKER_ROLE: both
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # split worker/scheduler for larger deployments:
+  # scheduler:
+  #   build: { context: ., target: worker }
+  #   environment:
+  #     WORKER_ROLE: scheduler
+  #   ...
+
+  db:
+    image: postgres:16-alpine
+    container_name: jonubix-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jonubix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jonubix}
+    volumes:
+      - jonubix_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jonubix} -d ${POSTGRES_DB:-jonubix}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: jonubix-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - jonubix_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backup-media:
+    image: alpine:3.20
+    profiles: ["backup"]
+    restart: "no"
+    environment:
+      BACKUP_NAME: ${BACKUP_NAME:-jonubix-uploads}
+    volumes:
+      - jonubix_uploads:/data:ro
+      - ./backups:/backup
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["tar -czf /backup/$${BACKUP_NAME}.tar.gz -C /data ."]
+
+volumes:
+  jonubix_pgdata:
+  jonubix_redisdata:
+  jonubix_uploads:

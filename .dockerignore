@@ -1,0 +1,21 @@
+# never bake into the image
+node_modules
+.next
+.git
+pgdata
+db
+backups
+download
+upload
+scripts
+tests
+dev.log
+server.log
+tsconfig.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.md
+docs
+skills
+mini-services

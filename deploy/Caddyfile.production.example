@@ -1,0 +1,12 @@
+# Replace with the real domain whose DNS A/AAAA records point to this VPS.
+# Open inbound TCP ports 80 and 443 on the VPS firewall.
+
+your-domain.example {
+  encode zstd gzip
+  reverse_proxy 127.0.0.1:3000
+  header {
+    X-Content-Type-Options nosniff
+    Referrer-Policy strict-origin-when-cross-origin
+    X-Frame-Options DENY
+  }
+}
